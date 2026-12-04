@@ -201,7 +201,6 @@ class MainActivity : AppCompatActivity() {
 
         forcePermissionsDialog = AlertDialog.Builder(this)
             .setTitle("All Permissions Required")
-            .setMessage("Activate all 4 permissions to use UltraFast.")
             .setCancelable(false)
             .setItems(items) { _, which ->
                 when (which) {

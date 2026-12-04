@@ -1,11 +1,13 @@
 package com.ultrafast.app
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.ultrafast.app.core.StateStore
@@ -14,21 +16,91 @@ import com.ultrafast.app.overlay.FloatingOverlayService
 
 class MainActivity : AppCompatActivity() {
 
+    private val lockedPackageName = "com.ultrafast.app"
+    private val latestAvailableVersionCode = 1
+    private val updateDownloadUrl = "https://github.com/mukesh852963-star/UltraFast/actions"
+
     private var bindingUi = false
+    private var updateDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!enforcePackageNameLock()) return
+
         setContentView(R.layout.activity_main)
         StateStore.load(this)
         wireHomeScreen()
         renderHomeScreen()
+        checkMandatoryUpdate()
     }
 
     override fun onResume() {
         super.onResume()
+        if (!enforcePackageNameLock()) return
+
         StateStore.load(this)
         renderHomeScreen()
         syncFloatingService()
+        checkMandatoryUpdate()
+    }
+
+    private fun enforcePackageNameLock(): Boolean {
+        if (packageName != lockedPackageName) {
+            AlertDialog.Builder(this)
+                .setTitle("Package Name Locked")
+                .setMessage("Invalid package: $packageName\nRequired package: $lockedPackageName")
+                .setCancelable(false)
+                .setPositiveButton("Exit") { _, _ ->
+                    finishAffinity()
+                }
+                .show()
+                .apply { setCanceledOnTouchOutside(false) }
+            return false
+        }
+        return true
+    }
+
+    private fun checkMandatoryUpdate() {
+        val currentVersionCode = try {
+            val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode
+            }
+        } catch (_: Exception) {
+            1
+        }
+
+        if (latestAvailableVersionCode > currentVersionCode) {
+            if (updateDialog?.isShowing == true) return
+            updateDialog = AlertDialog.Builder(this)
+                .setTitle("Update Required")
+                .setMessage("A new UltraFast update is available. Please update now to continue.")
+                .setCancelable(false)
+                .setPositiveButton("Update Now", null)
+                .create()
+                .apply {
+                    setCanceledOnTouchOutside(false)
+                    setOnKeyListener { _, _, _ -> true }
+                    setOnShowListener {
+                        getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateDownloadUrl))
+                            startActivity(intent)
+                        }
+                    }
+                    show()
+                }
+        } else {
+            updateDialog?.dismiss()
+            updateDialog = null
+        }
     }
 
     private fun wireHomeScreen() {

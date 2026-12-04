@@ -2,7 +2,6 @@ package com.ultrafast.app
 
 import android.Manifest
 import android.app.AppOpsManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.TextView
@@ -32,6 +32,7 @@ class MainActivity : AppCompatActivity() {
 
     private var bindingUi = false
     private var updateDialog: AlertDialog? = null
+    private var forcePermissionsDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +43,7 @@ class MainActivity : AppCompatActivity() {
         wireHomeScreen()
         renderHomeScreen()
         checkMandatoryUpdate()
+        enforceAllPermissions()
     }
 
     override fun onResume() {
@@ -52,6 +54,7 @@ class MainActivity : AppCompatActivity() {
         renderHomeScreen()
         syncFloatingService()
         checkMandatoryUpdate()
+        enforceAllPermissions()
     }
 
     override fun onRequestPermissionsResult(
@@ -61,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         renderHomeScreen()
+        enforceAllPermissions()
     }
 
     private fun enforcePackageNameLock(): Boolean {
@@ -171,16 +175,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openPermissionChooserPopup() {
+    private fun allPermissionsGranted(): Boolean {
+        return isAccessibilityEnabled() &&
+            isNotificationAccessEnabled() &&
+            isOverlayEnabled() &&
+            isUsageAccessEnabled()
+    }
+
+    private fun enforceAllPermissions() {
+        if (allPermissionsGranted()) {
+            forcePermissionsDialog?.dismiss()
+            forcePermissionsDialog = null
+            return
+        }
+
+        forcePermissionsDialog?.dismiss()
+        forcePermissionsDialog = null
+
         val items = arrayOf(
-            "1. Accessibility Service (${if (isAccessibilityEnabled()) "Allowed" else "Allow"})",
-            "2. Notifications Popup / Access (${if (isNotificationAccessEnabled()) "Allowed" else "Allow"})",
-            "3. Display Overlay / Battery (${if (isOverlayEnabled()) "Allowed" else "Allow"})",
-            "4. Usage Access (${if (isUsageAccessEnabled()) "Allowed" else "Allow"})"
+            "1. Accessibility Service: ${if (isAccessibilityEnabled()) "ON" else "Allow Now"}",
+            "2. Notifications Access: ${if (isNotificationAccessEnabled()) "ON" else "Allow Now"}",
+            "3. Display Overlay / Battery: ${if (isOverlayEnabled()) "ON" else "Allow Now"}",
+            "4. Usage Access: ${if (isUsageAccessEnabled()) "ON" else "Allow Now"}"
         )
 
-        AlertDialog.Builder(this)
-            .setTitle("Allow Permissions")
+        forcePermissionsDialog = AlertDialog.Builder(this)
+            .setTitle("All Permissions Required")
+            .setMessage("Activate all 4 permissions to use UltraFast.")
+            .setCancelable(false)
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -205,13 +227,15 @@ class MainActivity : AppCompatActivity() {
                         )
                         startActivity(intent)
                     }
-                    3 -> {
-                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                    }
+                    3 -> startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                 }
             }
-            .setNegativeButton("Close", null)
-            .show()
+            .create()
+            .apply {
+                setCanceledOnTouchOutside(false)
+                setOnKeyListener { _, _, _ -> true }
+                show()
+            }
     }
 
     private fun wireHomeScreen() {
@@ -224,23 +248,38 @@ class MainActivity : AppCompatActivity() {
         val tvPerms = findViewById<TextView>(R.id.tvPermissionsBox)
 
         tvPerms.setOnClickListener {
-            openPermissionChooserPopup()
+            enforceAllPermissions()
         }
 
         swMaster.setOnCheckedChangeListener { _, checked ->
             if (bindingUi) return@setOnCheckedChangeListener
+            if (!allPermissionsGranted()) {
+                enforceAllPermissions()
+                renderHomeScreen()
+                return@setOnCheckedChangeListener
+            }
             StateStore.updateState(this) { it.copy(masterSwitchOn = checked) }
             syncFloatingService()
         }
 
         swMonitor.setOnCheckedChangeListener { _, checked ->
             if (bindingUi) return@setOnCheckedChangeListener
+            if (!allPermissionsGranted()) {
+                enforceAllPermissions()
+                renderHomeScreen()
+                return@setOnCheckedChangeListener
+            }
             StateStore.updateState(this) { it.copy(monitorModeOn = checked) }
             syncFloatingService()
         }
 
         swBoost.setOnCheckedChangeListener { _, checked ->
             if (bindingUi) return@setOnCheckedChangeListener
+            if (!allPermissionsGranted()) {
+                enforceAllPermissions()
+                renderHomeScreen()
+                return@setOnCheckedChangeListener
+            }
             StateStore.updateState(this) { it.copy(boostModeOn = checked) }
             syncFloatingService()
         }
@@ -261,14 +300,23 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnFinishTripHome).setOnClickListener {
             StateStore.updateState(this) { it.copy(tripActive = false) }
+            renderHomeScreen()
             syncFloatingService()
         }
 
         findViewById<Button>(R.id.btnOpenRuleBook).setOnClickListener {
+            if (!allPermissionsGranted()) {
+                enforceAllPermissions()
+                return@setOnClickListener
+            }
             startActivity(Intent(this, RuleBookActivity::class.java))
         }
 
         findViewById<Button>(R.id.btnOpenActivity).setOnClickListener {
+            if (!allPermissionsGranted()) {
+                enforceAllPermissions()
+                return@setOnClickListener
+            }
             startActivity(Intent(this, ActivityLogActivity::class.java))
         }
     }
@@ -276,6 +324,8 @@ class MainActivity : AppCompatActivity() {
     private fun renderHomeScreen() {
         bindingUi = true
         val st = StateStore.getState()
+        findViewById<Button>(R.id.btnFinishTripHome).visibility =
+            if (st.tripActive) View.VISIBLE else View.GONE
         findViewById<SwitchMaterial>(R.id.switchMaster).isChecked = st.masterSwitchOn
         findViewById<SwitchMaterial>(R.id.switchMonitor).isChecked = st.monitorModeOn
         findViewById<SwitchMaterial>(R.id.switchBoost).isChecked = st.boostModeOn
@@ -285,12 +335,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<CheckBox>(R.id.cbUber).isChecked = TargetApp.UBER in st.selectedApps
         findViewById<CheckBox>(R.id.cbRapido).isChecked = TargetApp.RAPIDO in st.selectedApps
 
-        val p1 = if (isAccessibilityEnabled()) "ON" else "Tap to Allow"
-        val p2 = if (isNotificationAccessEnabled()) "ON" else "Tap to Allow"
-        val p3 = if (isOverlayEnabled()) "ON" else "Tap to Allow"
-        val p4 = if (isUsageAccessEnabled()) "ON" else "Tap to Allow"
+        val p1 = if (isAccessibilityEnabled()) "ON" else "Allow Now"
+        val p2 = if (isNotificationAccessEnabled()) "ON" else "Allow Now"
+        val p3 = if (isOverlayEnabled()) "ON" else "Allow Now"
+        val p4 = if (isUsageAccessEnabled()) "ON" else "Allow Now"
         findViewById<TextView>(R.id.tvPermissionsBox).text =
-            "4 Main Permissions (Tap to Allow):\n" +
+            "4 Main Permissions:\n" +
             "1. Accessibility Service: $p1\n" +
             "2. Notifications Access: $p2\n" +
             "3. Display Overlay / Battery: $p3\n" +

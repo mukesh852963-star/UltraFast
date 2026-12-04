@@ -25,6 +25,13 @@ import com.ultrafast.app.overlay.FloatingOverlayService
 
 class MainActivity : AppCompatActivity() {
 
+    private enum class RequiredPermissionStep {
+        ACCESSIBILITY,
+        NOTIFICATIONS,
+        OVERLAY,
+        USAGE_ACCESS
+    }
+
     private val lockedPackageName = "com.ultrafast.app"
     private val latestAvailableVersionCode = 1
     private val updateDownloadUrl = "https://github.com/mukesh852963-star/UltraFast/actions"
@@ -32,7 +39,7 @@ class MainActivity : AppCompatActivity() {
 
     private var bindingUi = false
     private var updateDialog: AlertDialog? = null
-    private var forcePermissionsDialog: AlertDialog? = null
+    private var permissionDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,7 +50,7 @@ class MainActivity : AppCompatActivity() {
         wireHomeScreen()
         renderHomeScreen()
         checkMandatoryUpdate()
-        enforceAllPermissions()
+        promptNextMissingPermission()
     }
 
     override fun onResume() {
@@ -54,7 +61,7 @@ class MainActivity : AppCompatActivity() {
         renderHomeScreen()
         syncFloatingService()
         checkMandatoryUpdate()
-        enforceAllPermissions()
+        promptNextMissingPermission()
     }
 
     override fun onRequestPermissionsResult(
@@ -64,7 +71,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         renderHomeScreen()
-        enforceAllPermissions()
+        promptNextMissingPermission()
     }
 
     private fun enforcePackageNameLock(): Boolean {
@@ -175,59 +182,79 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun allPermissionsGranted(): Boolean {
-        return isAccessibilityEnabled() &&
-            isNotificationAccessEnabled() &&
-            isOverlayEnabled() &&
-            isUsageAccessEnabled()
+    private fun nextMissingPermission(): RequiredPermissionStep? {
+        return when {
+            !isAccessibilityEnabled() -> RequiredPermissionStep.ACCESSIBILITY
+            !isNotificationAccessEnabled() -> RequiredPermissionStep.NOTIFICATIONS
+            !isOverlayEnabled() -> RequiredPermissionStep.OVERLAY
+            !isUsageAccessEnabled() -> RequiredPermissionStep.USAGE_ACCESS
+            else -> null
+        }
     }
 
-    private fun enforceAllPermissions() {
-        if (allPermissionsGranted()) {
-            forcePermissionsDialog?.dismiss()
-            forcePermissionsDialog = null
+    private fun launchPermissionShortcut(step: RequiredPermissionStep) {
+        when (step) {
+            RequiredPermissionStep.ACCESSIBILITY -> {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            RequiredPermissionStep.NOTIFICATIONS -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        reqNotificationCode
+                    )
+                } else {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+            }
+            RequiredPermissionStep.OVERLAY -> {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }
+            RequiredPermissionStep.USAGE_ACCESS -> {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+        }
+    }
+
+    private fun promptNextMissingPermission() {
+        val step = nextMissingPermission()
+        if (step == null) {
+            permissionDialog?.dismiss()
+            permissionDialog = null
             return
         }
 
-        forcePermissionsDialog?.dismiss()
-        forcePermissionsDialog = null
+        permissionDialog?.dismiss()
+        permissionDialog = null
 
-        val items = arrayOf(
-            "1. Accessibility Service: ${if (isAccessibilityEnabled()) "ON" else "Allow Now"}",
-            "2. Notifications Access: ${if (isNotificationAccessEnabled()) "ON" else "Allow Now"}",
-            "3. Display Overlay / Battery: ${if (isOverlayEnabled()) "ON" else "Allow Now"}",
-            "4. Usage Access: ${if (isUsageAccessEnabled()) "ON" else "Allow Now"}"
-        )
+        val (title, message) = when (step) {
+            RequiredPermissionStep.ACCESSIBILITY ->
+                "Accessibility Permission" to "Allow Accessibility Service for UltraFast."
+            RequiredPermissionStep.NOTIFICATIONS ->
+                "Notification Permission" to "Allow Notification access for UltraFast."
+            RequiredPermissionStep.OVERLAY ->
+                "Display Overlay Permission" to "Allow Display Over Other Apps for UltraFast."
+            RequiredPermissionStep.USAGE_ACCESS ->
+                "Usage Access Permission" to "Allow Usage Access for UltraFast."
+        }
 
-        forcePermissionsDialog = AlertDialog.Builder(this)
-            .setTitle("All Permissions Required")
+        permissionDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
             .setCancelable(false)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    1 -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-                            PackageManager.PERMISSION_GRANTED
-                        ) {
-                            ActivityCompat.requestPermissions(
-                                this,
-                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                                reqNotificationCode
-                            )
-                        } else {
-                            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        }
-                    }
-                    2 -> {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
-                    }
-                    3 -> startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                }
+            .setPositiveButton("Allow") { _, _ ->
+                launchPermissionShortcut(step)
+            }
+            .setNegativeButton("Deny") { _, _ ->
+                finishAffinity()
             }
             .create()
             .apply {
@@ -247,13 +274,13 @@ class MainActivity : AppCompatActivity() {
         val tvPerms = findViewById<TextView>(R.id.tvPermissionsBox)
 
         tvPerms.setOnClickListener {
-            enforceAllPermissions()
+            promptNextMissingPermission()
         }
 
         swMaster.setOnCheckedChangeListener { _, checked ->
             if (bindingUi) return@setOnCheckedChangeListener
-            if (!allPermissionsGranted()) {
-                enforceAllPermissions()
+            if (nextMissingPermission() != null) {
+                promptNextMissingPermission()
                 renderHomeScreen()
                 return@setOnCheckedChangeListener
             }
@@ -263,8 +290,8 @@ class MainActivity : AppCompatActivity() {
 
         swMonitor.setOnCheckedChangeListener { _, checked ->
             if (bindingUi) return@setOnCheckedChangeListener
-            if (!allPermissionsGranted()) {
-                enforceAllPermissions()
+            if (nextMissingPermission() != null) {
+                promptNextMissingPermission()
                 renderHomeScreen()
                 return@setOnCheckedChangeListener
             }
@@ -274,8 +301,8 @@ class MainActivity : AppCompatActivity() {
 
         swBoost.setOnCheckedChangeListener { _, checked ->
             if (bindingUi) return@setOnCheckedChangeListener
-            if (!allPermissionsGranted()) {
-                enforceAllPermissions()
+            if (nextMissingPermission() != null) {
+                promptNextMissingPermission()
                 renderHomeScreen()
                 return@setOnCheckedChangeListener
             }
@@ -304,16 +331,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnOpenRuleBook).setOnClickListener {
-            if (!allPermissionsGranted()) {
-                enforceAllPermissions()
+            if (nextMissingPermission() != null) {
+                promptNextMissingPermission()
                 return@setOnClickListener
             }
             startActivity(Intent(this, RuleBookActivity::class.java))
         }
 
         findViewById<Button>(R.id.btnOpenActivity).setOnClickListener {
-            if (!allPermissionsGranted()) {
-                enforceAllPermissions()
+            if (nextMissingPermission() != null) {
+                promptNextMissingPermission()
                 return@setOnClickListener
             }
             startActivity(Intent(this, ActivityLogActivity::class.java))
@@ -334,10 +361,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<CheckBox>(R.id.cbUber).isChecked = TargetApp.UBER in st.selectedApps
         findViewById<CheckBox>(R.id.cbRapido).isChecked = TargetApp.RAPIDO in st.selectedApps
 
-        val p1 = if (isAccessibilityEnabled()) "ON" else "Allow Now"
-        val p2 = if (isNotificationAccessEnabled()) "ON" else "Allow Now"
-        val p3 = if (isOverlayEnabled()) "ON" else "Allow Now"
-        val p4 = if (isUsageAccessEnabled()) "ON" else "Allow Now"
+        val p1 = if (isAccessibilityEnabled()) "ON" else "Allow"
+        val p2 = if (isNotificationAccessEnabled()) "ON" else "Allow"
+        val p3 = if (isOverlayEnabled()) "ON" else "Allow"
+        val p4 = if (isUsageAccessEnabled()) "ON" else "Allow"
         findViewById<TextView>(R.id.tvPermissionsBox).text =
             "4 Main Permissions:\n" +
             "1. Accessibility Service: $p1\n" +

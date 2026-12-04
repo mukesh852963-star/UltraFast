@@ -1,14 +1,23 @@
 package com.ultrafast.app
 
+import android.Manifest
+import android.app.AppOpsManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.ultrafast.app.core.StateStore
 import com.ultrafast.app.core.TargetApp
@@ -19,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private val lockedPackageName = "com.ultrafast.app"
     private val latestAvailableVersionCode = 1
     private val updateDownloadUrl = "https://github.com/mukesh852963-star/UltraFast/actions"
+    private val reqNotificationCode = 1001
 
     private var bindingUi = false
     private var updateDialog: AlertDialog? = null
@@ -44,6 +54,15 @@ class MainActivity : AppCompatActivity() {
         checkMandatoryUpdate()
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        renderHomeScreen()
+    }
+
     private fun enforcePackageNameLock(): Boolean {
         if (packageName != lockedPackageName) {
             AlertDialog.Builder(this)
@@ -62,13 +81,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkMandatoryUpdate() {
         val currentVersionCode = try {
-            val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
             } else {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode.toInt()
             } else {
                 @Suppress("DEPRECATION")
@@ -103,6 +122,98 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isAccessibilityEnabled(): Boolean {
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabledServices.contains(packageName, ignoreCase = true)
+    }
+
+    private fun isNotificationAccessEnabled(): Boolean {
+        val enabledListeners = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners"
+        ) ?: ""
+        val runtimeGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return runtimeGranted || enabledListeners.contains(packageName, ignoreCase = true)
+    }
+
+    private fun isOverlayEnabled(): Boolean {
+        return Settings.canDrawOverlays(this)
+    }
+
+    private fun isUsageAccessEnabled(): Boolean {
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openPermissionChooserPopup() {
+        val items = arrayOf(
+            "1. Accessibility Service (${if (isAccessibilityEnabled()) "Allowed" else "Allow"})",
+            "2. Notifications Popup / Access (${if (isNotificationAccessEnabled()) "Allowed" else "Allow"})",
+            "3. Display Overlay / Battery (${if (isOverlayEnabled()) "Allowed" else "Allow"})",
+            "4. Usage Access (${if (isUsageAccessEnabled()) "Allowed" else "Allow"})"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Allow Permissions")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    1 -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                reqNotificationCode
+                            )
+                        } else {
+                            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        }
+                    }
+                    2 -> {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    }
+                    3 -> {
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    }
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun wireHomeScreen() {
         val swMaster = findViewById<SwitchMaterial>(R.id.switchMaster)
         val swMonitor = findViewById<SwitchMaterial>(R.id.switchMonitor)
@@ -110,6 +221,11 @@ class MainActivity : AppCompatActivity() {
         val cbOla = findViewById<CheckBox>(R.id.cbOla)
         val cbUber = findViewById<CheckBox>(R.id.cbUber)
         val cbRapido = findViewById<CheckBox>(R.id.cbRapido)
+        val tvPerms = findViewById<TextView>(R.id.tvPermissionsBox)
+
+        tvPerms.setOnClickListener {
+            openPermissionChooserPopup()
+        }
 
         swMaster.setOnCheckedChangeListener { _, checked ->
             if (bindingUi) return@setOnCheckedChangeListener
@@ -168,6 +284,17 @@ class MainActivity : AppCompatActivity() {
         findViewById<CheckBox>(R.id.cbOla).isChecked = TargetApp.OLA in st.selectedApps
         findViewById<CheckBox>(R.id.cbUber).isChecked = TargetApp.UBER in st.selectedApps
         findViewById<CheckBox>(R.id.cbRapido).isChecked = TargetApp.RAPIDO in st.selectedApps
+
+        val p1 = if (isAccessibilityEnabled()) "ON" else "Tap to Allow"
+        val p2 = if (isNotificationAccessEnabled()) "ON" else "Tap to Allow"
+        val p3 = if (isOverlayEnabled()) "ON" else "Tap to Allow"
+        val p4 = if (isUsageAccessEnabled()) "ON" else "Tap to Allow"
+        findViewById<TextView>(R.id.tvPermissionsBox).text =
+            "4 Main Permissions (Tap to Allow):\n" +
+            "1. Accessibility Service: $p1\n" +
+            "2. Notifications Access: $p2\n" +
+            "3. Display Overlay / Battery: $p3\n" +
+            "4. Usage Access: $p4"
         bindingUi = false
     }
 
